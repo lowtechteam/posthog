@@ -32,7 +32,12 @@ class S3SessionBatchFileWriter implements SessionBatchFileWriter {
         this.key = this.generateKey()
         this.uploadStartTime = Date.now()
 
-        logger.debug('🔄', 's3_session_batch_writer_opening_stream', { key: this.key })
+        logger.info('🔄', 's3_session_batch_writer_opening_stream', {
+            描述: '📤 开始创建 S3 上传流',
+            key: this.key,
+            bucket: this.bucket,
+            超时设置_毫秒: this.timeout,
+        })
 
         SessionBatchMetrics.incrementS3BatchesStarted()
 
@@ -44,22 +49,44 @@ class S3SessionBatchFileWriter implements SessionBatchFileWriter {
                 Body: this.stream,
                 ContentType: 'application/octet-stream',
             },
+            // Reduce concurrency and increase part size for better compatibility with SeaweedFS
+            queueSize: 1, // Upload parts sequentially instead of in parallel
+            partSize: 10 * 1024 * 1024, // 10MB parts (default is 5MB)
         })
 
         this.stream.on('error', (error) => {
-            logger.error('🔄', 's3_session_batch_writer_stream_error', { key: this.key, error })
+            logger.error('🔄', 's3_session_batch_writer_stream_error', {
+                描述: '❌ S3 流错误',
+                key: this.key,
+                错误: String(error),
+            })
             SessionBatchMetrics.incrementS3UploadErrors()
             this.handleError(error)
         })
 
         this.timeoutId = setTimeout(() => {
+            const elapsedSeconds = ((Date.now() - this.uploadStartTime) / 1000).toFixed(1)
+            logger.error('🔄', 's3_session_batch_writer_timeout', {
+                描述: '⏰ S3 上传超时',
+                key: this.key,
+                超时设置_毫秒: this.timeout,
+                已耗时_秒: elapsedSeconds,
+                当前偏移量: this.currentOffset,
+            })
             this.handleError(new Error(`S3 upload timed out after ${this.timeout}ms`))
             SessionBatchMetrics.incrementS3UploadTimeouts()
             this.stream.destroy()
         }, this.timeout)
 
         this.uploadPromise = upload.done().catch((error) => {
-            logger.error('🔄', 's3_session_batch_writer_upload_error', { key: this.key, error })
+            const elapsedSeconds = ((Date.now() - this.uploadStartTime) / 1000).toFixed(1)
+            logger.error('🔄', 's3_session_batch_writer_upload_error', {
+                描述: '❌ S3 上传失败',
+                key: this.key,
+                已耗时_秒: elapsedSeconds,
+                已写入字节: this.currentOffset,
+                错误: String(error),
+            })
             SessionBatchMetrics.incrementS3UploadErrors()
             this.handleError(error)
             throw error
@@ -100,7 +127,11 @@ class S3SessionBatchFileWriter implements SessionBatchFileWriter {
                 })
                 .catch((error) => {
                     // Defer to the common error handling code, it will call reject if necessary.
-                    logger.error('🔄', 's3_session_batch_writer_operation_error', { key: this.key, error })
+                    logger.error('🔄', 's3_session_batch_writer_operation_error', {
+                        描述: '❌ 操作错误',
+                        key: this.key,
+                        错误: String(error),
+                    })
                     SessionBatchMetrics.incrementS3UploadErrors()
                     this.handleError(error)
                 })
@@ -112,9 +143,21 @@ class S3SessionBatchFileWriter implements SessionBatchFileWriter {
             const buffer = sessionData.buffer
             const startOffset = this.currentOffset
 
+            logger.info('🔄', 's3_session_batch_writer_writing_session', {
+                描述: '📝 写入会话数据',
+                sessionId: sessionData.sessionId,
+                teamId: sessionData.teamId,
+                数据大小: buffer.length,
+                当前偏移: startOffset,
+            })
+
             // Write and handle backpressure
             const canWriteMore = this.stream.write(buffer)
             if (!canWriteMore) {
+                logger.info('🔄', 's3_session_batch_writer_backpressure', {
+                    描述: '⏸️  流背压，等待排空',
+                    已写入字节: this.currentOffset + buffer.length,
+                })
                 await new Promise<void>((resolve) => {
                     this.stream.once('drain', resolve)
                 })
@@ -133,6 +176,11 @@ class S3SessionBatchFileWriter implements SessionBatchFileWriter {
     public async finish(): Promise<void> {
         return await this.withErrorBarrier(async () => {
             try {
+                logger.info('🔄', 's3_session_batch_writer_finishing', {
+                    描述: '🏁 完成上传，等待 S3 确认',
+                    key: this.key,
+                    总字节数: this.currentOffset,
+                })
                 this.stream.end()
                 await this.uploadPromise
                 if (this.timeoutId) {
@@ -145,8 +193,23 @@ class S3SessionBatchFileWriter implements SessionBatchFileWriter {
                 SessionBatchMetrics.incrementS3BatchesUploaded()
                 SessionBatchMetrics.observeS3UploadLatency(uploadDuration)
                 SessionBatchMetrics.incrementS3BytesWritten(this.currentOffset)
+
+                logger.info('🔄', 's3_session_batch_writer_finished', {
+                    描述: '✅ S3 上传成功',
+                    key: this.key,
+                    总字节数: this.currentOffset,
+                    耗时_秒: uploadDuration.toFixed(2),
+                    平均速度_KB每秒: (this.currentOffset / 1024 / uploadDuration).toFixed(2),
+                })
             } catch (error) {
-                logger.error('🔄', 's3_session_batch_writer_upload_error', { key: this.key, error })
+                const uploadDuration = (Date.now() - this.uploadStartTime) / 1000
+                logger.error('🔄', 's3_session_batch_writer_upload_error', {
+                    描述: '❌ S3 上传最终失败',
+                    key: this.key,
+                    已写入字节: this.currentOffset,
+                    耗时_秒: uploadDuration.toFixed(2),
+                    错误: String(error),
+                })
                 SessionBatchMetrics.incrementS3UploadErrors()
                 throw error
             }

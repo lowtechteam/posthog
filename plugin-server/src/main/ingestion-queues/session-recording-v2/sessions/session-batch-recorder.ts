@@ -177,12 +177,13 @@ export class SessionBatchRecorder {
             offset: message.message.metadata.offset,
         })
 
-        logger.debug('🔁', 'session_batch_recorder_recorded_message', {
+        logger.info('🔁', 'session_batch_recorder_recorded_message', {
+            描述: '录制消息已接收',
             partition,
             sessionId,
             teamId,
             bytesWritten,
-            totalSize: this._size,
+            累计大小: this._size,
         })
 
         return bytesWritten
@@ -216,14 +217,20 @@ export class SessionBatchRecorder {
      */
     public async flush(): Promise<SessionBlockMetadata[]> {
         logger.info('🔁', 'session_batch_recorder_flushing', {
+            描述: '开始刷新批处理',
             partitions: this.partitionSessions.size,
             totalSize: this._size,
+            batchId: this.batchId,
         })
 
         // If no sessions, commit offsets but skip writing the file
         if (this.partitionSessions.size === 0) {
             await this.offsetManager.commit()
-            logger.info('🔁', 'session_batch_recorder_flushed_no_sessions')
+            logger.info('🔁', 'session_batch_recorder_flushed_no_sessions', {
+                描述: '没有会话数据，跳过写入',
+                batchSize: this._size,
+                batchId: this.batchId,
+            })
             return []
         }
 
@@ -314,18 +321,22 @@ export class SessionBatchRecorder {
             this.rateLimiter.clear()
 
             logger.info('🔁', 'session_batch_recorder_flushed', {
-                totalEvents,
-                totalSessions,
-                totalBytes,
+                描述: '✅ 批处理刷新成功',
+                会话数: totalSessions,
+                事件数: totalEvents,
+                写入字节: totalBytes,
+                batchId: this.batchId,
             })
 
             return blockMetadata
         } catch (error) {
             logger.error('🔁', 'session_batch_recorder_flush_error', {
-                error,
-                totalEvents,
-                totalSessions,
-                totalBytes,
+                描述: '❌ 批处理刷新失败',
+                错误: String(error),
+                会话数: totalSessions,
+                事件数: totalEvents,
+                字节数: totalBytes,
+                batchId: this.batchId,
             })
             throw error
         }

@@ -96,10 +96,13 @@ export default defineConfig(({ mode }) => {
         },
         server: {
             port: 8234,
-            host: process.argv.includes('--host') ? '0.0.0.0' : 'localhost',
+            host: '0.0.0.0', // Listen on all network interfaces
             // this is just used in dev
             // nosemgrep: trailofbits.javascript.apollo-graphql.v3-cors-audit.v3-potentially-bad-cors
-            cors: true, // This disables CORS in dev, key for using ngrok (e.g. for testing Slack integration)
+            cors: {
+                // Allow Django backend and any origin to access Vite dev server in development
+                origin: true, // Allow all origins in development
+            },
             // Configure origin for proper asset URL generation
             origin: 'http://localhost:8234',
         },

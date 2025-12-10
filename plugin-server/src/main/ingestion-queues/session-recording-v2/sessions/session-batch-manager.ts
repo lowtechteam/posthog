@@ -104,7 +104,14 @@ export class SessionBatchManager {
      * Flushes the current batch and replaces it with a new one
      */
     public async flush(): Promise<void> {
-        logger.info('🔁', 'session_batch_manager_flushing', { batchSize: this.currentBatch.size })
+        const batchAge = Date.now() - this.lastFlushTime
+        logger.info('🔁', 'session_batch_manager_flushing', {
+            描述: '🔄 批处理管理器开始刷新',
+            batchSize: this.currentBatch.size,
+            批次年龄_毫秒: batchAge,
+            最大批次大小_字节: this.maxBatchSizeBytes,
+            最大批次年龄_毫秒: this.maxBatchAgeMs,
+        })
         await this.currentBatch.flush()
         this.currentBatch = new SessionBatchRecorder(
             this.offsetManager,
@@ -115,6 +122,9 @@ export class SessionBatchManager {
             this.maxEventsPerSessionPerBatch
         )
         this.lastFlushTime = Date.now()
+        logger.info('🔁', 'session_batch_manager_flushed', {
+            描述: '✅ 批处理管理器刷新完成，创建新批次',
+        })
     }
 
     /**
@@ -125,11 +135,31 @@ export class SessionBatchManager {
     public shouldFlush(): boolean {
         const batchSize = this.currentBatch.size
         const batchAge = Date.now() - this.lastFlushTime
-        return batchSize >= this.maxBatchSizeBytes || batchAge >= this.maxBatchAgeMs
+        const shouldFlushBySize = batchSize >= this.maxBatchSizeBytes
+        const shouldFlushByAge = batchAge >= this.maxBatchAgeMs
+        const shouldFlush = shouldFlushBySize || shouldFlushByAge
+
+        if (shouldFlush) {
+            logger.info('🔁', 'session_batch_manager_should_flush', {
+                描述: '⏰ 触发刷新条件',
+                当前批次大小: batchSize,
+                最大批次大小: this.maxBatchSizeBytes,
+                大小触发: shouldFlushBySize,
+                当前批次年龄_毫秒: batchAge,
+                最大批次年龄_毫秒: this.maxBatchAgeMs,
+                年龄触发: shouldFlushByAge,
+            })
+        }
+
+        return shouldFlush
     }
 
     public discardPartitions(partitions: number[]): void {
-        logger.info('🔁', 'session_batch_manager_discarding_partitions', { partitions })
+        logger.info('🔁', 'session_batch_manager_discarding_partitions', {
+            描述: '🗑️  丢弃分区（Kafka 重新平衡）',
+            partitions,
+            分区数量: partitions.length,
+        })
         for (const partition of partitions) {
             this.currentBatch.discardPartition(partition)
         }
